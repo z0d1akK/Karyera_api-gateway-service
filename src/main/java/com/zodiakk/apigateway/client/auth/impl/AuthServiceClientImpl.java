@@ -10,8 +10,12 @@ import io.github.resilience4j.ratelimiter.RateLimiter;
 import io.github.resilience4j.ratelimiter.RateLimiterConfig;
 import io.github.resilience4j.reactor.ratelimiter.operator.RateLimiterOperator;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
+import org.springframework.web.server.ResponseStatusException;
 import reactor.core.publisher.Mono;
 
 import java.time.Duration;
@@ -26,9 +30,9 @@ public class AuthServiceClientImpl implements AuthServiceClient {
     private final RateLimiter rateLimiter = RateLimiter.of(
             "authValidate",
             RateLimiterConfig.custom()
-                    .limitForPeriod(50)
+                    .limitForPeriod(300)
                     .limitRefreshPeriod(Duration.ofSeconds(1))
-                    .timeoutDuration(Duration.ZERO)
+                    .timeoutDuration(Duration.ofMillis(200))
                     .build()
     );
 
@@ -45,9 +49,29 @@ public class AuthServiceClientImpl implements AuthServiceClient {
                 .bodyToMono(TokenValidationResponseDto.class)
                 .timeout(REQUEST_TIMEOUT)
                 .transformDeferred(RateLimiterOperator.of(rateLimiter))
-                .onErrorMap(error -> new AuthServiceUnavailableException(
-                        ErrorMessages.AUTH_SERVICE_UNAVAILABLE,
-                        error
-                ));
+                .onErrorMap(this::mapValidateError);
+    }
+
+    private Throwable mapValidateError(Throwable error) {
+        if (error instanceof ResponseStatusException responseStatusException
+                && responseStatusException.getStatusCode().is4xxClientError()) {
+            return responseStatusException;
+        }
+
+        if (error instanceof WebClientResponseException webClientResponseException
+                && webClientResponseException.getStatusCode().is4xxClientError()) {
+            return new ResponseStatusException(clientStatus(webClientResponseException.getStatusCode()));
+        }
+
+        return new AuthServiceUnavailableException(
+                ErrorMessages.AUTH_SERVICE_UNAVAILABLE,
+                error
+        );
+    }
+
+    private static HttpStatus clientStatus(HttpStatusCode statusCode) {
+        return statusCode.isSameCodeAs(HttpStatus.FORBIDDEN)
+                ? HttpStatus.FORBIDDEN
+                : HttpStatus.UNAUTHORIZED;
     }
 }

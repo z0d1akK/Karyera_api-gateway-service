@@ -13,10 +13,14 @@ import org.springframework.web.reactive.function.client.ClientRequest;
 import org.springframework.web.reactive.function.client.ClientResponse;
 import org.springframework.web.reactive.function.client.ExchangeFunction;
 import org.springframework.web.reactive.function.client.WebClient;
+import org.springframework.web.server.ResponseStatusException;
+import reactor.core.publisher.Flux;
 import reactor.core.publisher.Mono;
 import reactor.test.StepVerifier;
 
+import java.time.Duration;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -52,10 +56,92 @@ class AuthServiceClientImplTest {
     }
 
     @Test
+    @DisplayName("a burst within 300 permits against a healthy auth stub does not become unavailable")
+    void burstWithinLimitAgainstHealthyStubDoesNotBecomeUnavailable() {
+        AtomicInteger calls = new AtomicInteger();
+        AuthServiceClient client = client(request -> {
+            calls.incrementAndGet();
+            return Mono.just(jsonResponse(HttpStatus.OK, """
+                    {"valid":true,"userId":"%s","role":"EMPLOYEE","email":"user@example.com"}
+                    """.formatted(USER_ID)));
+        });
+
+        StepVerifier.create(Flux.range(0, 300)
+                        .flatMap(ignored -> client.validateToken("jwt-token")
+                                .doOnError(error -> assertThat(error)
+                                        .isNotInstanceOf(AuthServiceUnavailableException.class)), 300))
+                .expectNextCount(300)
+                .verifyComplete();
+
+        assertThat(calls.get()).isEqualTo(300);
+    }
+
+    @Test
     @DisplayName("maps auth service 5xx to AuthServiceUnavailableException")
     void mapsServerErrorToUnavailableException() {
         AuthServiceClient client = client(request ->
                 Mono.just(ClientResponse.create(HttpStatus.INTERNAL_SERVER_ERROR).build()));
+
+        StepVerifier.create(client.validateToken("jwt-token"))
+                .expectErrorSatisfies(error -> {
+                    assertThat(error).isInstanceOf(AuthServiceUnavailableException.class);
+                    assertThat(error).hasMessage(ErrorMessages.AUTH_SERVICE_UNAVAILABLE);
+                })
+                .verify();
+    }
+
+    @Test
+    @DisplayName("maps auth service 401 to ResponseStatusException 401")
+    void mapsUnauthorizedToUnauthorizedException() {
+        AuthServiceClient client = client(request ->
+                Mono.just(ClientResponse.create(HttpStatus.UNAUTHORIZED).build()));
+
+        StepVerifier.create(client.validateToken("jwt-token"))
+                .expectErrorSatisfies(error -> assertClientError(error, HttpStatus.UNAUTHORIZED))
+                .verify();
+    }
+
+    @Test
+    @DisplayName("maps auth service 403 to ResponseStatusException 403")
+    void mapsForbiddenToForbiddenException() {
+        AuthServiceClient client = client(request ->
+                Mono.just(ClientResponse.create(HttpStatus.FORBIDDEN).build()));
+
+        StepVerifier.create(client.validateToken("jwt-token"))
+                .expectErrorSatisfies(error -> assertClientError(error, HttpStatus.FORBIDDEN))
+                .verify();
+    }
+
+    @Test
+    @DisplayName("maps other auth service 4xx to ResponseStatusException 401")
+    void mapsOtherClientErrorToUnauthorizedException() {
+        AuthServiceClient client = client(request ->
+                Mono.just(ClientResponse.create(HttpStatus.BAD_REQUEST).build()));
+
+        StepVerifier.create(client.validateToken("jwt-token"))
+                .expectErrorSatisfies(error -> assertClientError(error, HttpStatus.UNAUTHORIZED))
+                .verify();
+    }
+
+    @Test
+    @DisplayName("maps timeout to AuthServiceUnavailableException")
+    void mapsTimeoutToUnavailableException() {
+        AuthServiceClient client = client(request -> Mono.never());
+
+        StepVerifier.withVirtualTime(() -> client.validateToken("jwt-token"))
+                .thenAwait(Duration.ofSeconds(4))
+                .expectErrorSatisfies(error -> {
+                    assertThat(error).isInstanceOf(AuthServiceUnavailableException.class);
+                    assertThat(error).hasMessage(ErrorMessages.AUTH_SERVICE_UNAVAILABLE);
+                })
+                .verify();
+    }
+
+    @Test
+    @DisplayName("maps network failure to AuthServiceUnavailableException")
+    void mapsNetworkErrorToUnavailableException() {
+        AuthServiceClient client = client(request ->
+                Mono.error(new RuntimeException("connection refused")));
 
         StepVerifier.create(client.validateToken("jwt-token"))
                 .expectErrorSatisfies(error -> {
@@ -87,6 +173,14 @@ class AuthServiceClientImplTest {
 
         StepVerifier.create(client.validateToken("jwt-token"))
                 .verifyComplete();
+    }
+
+    private static void assertClientError(Throwable error, HttpStatus expectedStatus) {
+        assertThat(error).isInstanceOf(ResponseStatusException.class);
+        assertThat(error).isNotInstanceOf(AuthServiceUnavailableException.class);
+        assertThat(((ResponseStatusException) error).getStatusCode())
+                .isEqualTo(expectedStatus)
+                .isNotEqualTo(HttpStatus.SERVICE_UNAVAILABLE);
     }
 
     private static AuthServiceClient client(ExchangeFunction exchangeFunction) {
