@@ -12,6 +12,10 @@ public final class ErrorMessages {
 
     public static final String INVALID_TOKEN = "Недействительный токен";
 
+    public static final String INVALID_PATH = "Некорректный путь запроса";
+
+    public static final String TOO_MANY_REQUESTS = "Слишком много запросов. Повторите позднее";
+
     public static final String UNAUTHORIZED = "Пользователь не авторизован";
 
     public static final String AUTH_SERVICE_UNAVAILABLE = "Сервис аутентификации временно недоступен";

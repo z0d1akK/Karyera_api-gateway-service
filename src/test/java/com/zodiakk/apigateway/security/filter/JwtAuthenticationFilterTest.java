@@ -221,6 +221,54 @@ class JwtAuthenticationFilterTest {
         verifyNoInteractions(errorResponseWriter);
     }
 
+    @ParameterizedTest(name = "{0}")
+    @MethodSource("unsafePaths")
+    @DisplayName("dot-segment paths return 400 and never receive the internal key")
+    void unsafePathsReturnBadRequest(String path) {
+        MockServerWebExchange exchange = exchange(HttpMethod.GET, path, Map.of(
+                Headers.AUTHORIZATION, "Bearer jwt-token"
+        ));
+
+        StepVerifier.create(filter.filter(exchange, chain))
+                .verifyComplete();
+
+        verifyNoInteractions(chain, authServiceClient);
+        verify(errorResponseWriter).write(
+                exchange,
+                HttpStatus.BAD_REQUEST,
+                "INVALID_PATH",
+                ErrorMessages.INVALID_PATH
+        );
+    }
+
+    static Stream<String> unsafePaths() {
+        return Stream.of(
+                "/api/v1/employees/../internal/v1/employees/11111111-1111-1111-1111-111111111111/account-info",
+                "/api/v1/users/../internal/v1/auth/validate",
+                "/api/v1/employees/%2e%2e/internal/v1/employees",
+                "/api/v1/employees/./secret"
+        );
+    }
+
+    @Test
+    @DisplayName("protected non-api path is validated but does not receive the internal key")
+    void protectedNonApiPathDoesNotReceiveInternalKey() {
+        when(authServiceClient.validateToken("jwt-token"))
+                .thenReturn(Mono.just(validValidation("EMPLOYEE")));
+
+        MockServerWebExchange exchange = exchange(HttpMethod.GET, "/swagger-ui.html", Map.of(
+                Headers.AUTHORIZATION, "Bearer jwt-token"
+        ));
+
+        StepVerifier.create(filter.filter(exchange, chain))
+                .verifyComplete();
+
+        ArgumentCaptor<ServerWebExchange> captor = ArgumentCaptor.forClass(ServerWebExchange.class);
+        verify(chain).filter(captor.capture());
+        assertThat(captor.getValue().getRequest().getHeaders().getFirst(Headers.INTERNAL_KEY)).isNull();
+        verifyNoInteractions(errorResponseWriter);
+    }
+
     @Test
     @DisplayName("already prefixed role is not prefixed twice")
     void alreadyPrefixedRoleIsPreserved() {

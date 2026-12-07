@@ -33,6 +33,8 @@ services:
       TIME_SERVICE_PORT: ${TIME_SERVICE_PORT}
       ANALYTIC_SERVICE_HOST: ${ANALYTIC_SERVICE_HOST}
       ANALYTIC_SERVICE_PORT: ${ANALYTIC_SERVICE_PORT}
+      INTELLIGENCE_SERVICE_HOST: ${INTELLIGENCE_SERVICE_HOST}
+      INTELLIGENCE_SERVICE_PORT: ${INTELLIGENCE_SERVICE_PORT}
 
     depends_on:
       auth-service:
@@ -876,6 +878,9 @@ services:
       OLLAMA_BASE_URL: http://ollama:11434
       OLLAMA_MODEL: ${OLLAMA_MODEL}
 
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY}
+      OPENROUTER_MODEL: ${OPENROUTER_MODEL}
+
     depends_on:
       intelligent-postgres:
         condition: service_healthy
@@ -967,6 +972,9 @@ services:
     image: ollama/ollama:latest
     container_name: ollama
     restart: unless-stopped
+
+    environment:
+      OLLAMA_NUM_PARALLEL: "3"
 
     ports:
       - "11434:11434"
